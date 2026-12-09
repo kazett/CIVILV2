@@ -14,7 +14,7 @@ commands:
     description: Lihat progress quest timmu
     usage: /quest
   listteam:
-    description: Daftar semua tim dan anggota online/offline (admin: kelola tim)
+    description: Daftar semua tim dan anggota online/offline (admin bisa kelola tim)
     usage: /listteam
   create:
     description: Buat tim (pembuat jadi raja), hanya FASE 0
