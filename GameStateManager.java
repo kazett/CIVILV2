@@ -53,6 +53,8 @@ public class GameStateManager {
         public double spawnZ;
         public final List<UUID> members = new ArrayList<>();
         public final TeamQuest quest = new TeamQuest();
+        /** Hadiah quest (nama quest) yang sudah tercapai tapi belum diterima raja (raja offline). */
+        public final List<String> rewardPending = new ArrayList<>();
 
         public Team(int id, String name) {
             this.id = id;
@@ -173,6 +175,7 @@ public class GameStateManager {
                 y.set(p + ".diamond", t.quest.diamond);
                 y.set(p + ".enchant", t.quest.enchant);
                 y.set(p + ".mobKills", t.quest.mobKills);
+                y.set(p + ".rewardPending", new ArrayList<>(t.rewardPending));
             }
             for (Map.Entry<UUID, Boolean> e : eliminated.entrySet()) {
                 y.set("eliminated." + e.getKey(), e.getValue());
@@ -299,6 +302,7 @@ public class GameStateManager {
         t.quest.diamond = ts.getBoolean(p + "diamond");
         t.quest.enchant = ts.getBoolean(p + "enchant");
         t.quest.mobKills = ts.getInt(p + "mobKills");
+        t.rewardPending.addAll(ts.getStringList(p + "rewardPending"));
         teams.put(id, t);
     }
 

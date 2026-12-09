@@ -23,6 +23,8 @@ import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.inventory.meta.EnchantmentStorageMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -130,11 +132,72 @@ public class QuestManager implements Listener, CommandExecutor {
             state.save();
             plugin.getDebug().log("QUEST", "Raja " + k.getName() + " dapat nether star");
         }
+        deliverRewards(t, k);
         if (state.isEliminated(t.king)) {
             if (state.glowing.remove(t.king)) k.removePotionEffect(PotionEffectType.GLOWING);
             return;
         }
         applyGlow(k);
+    }
+
+    /** Hadiah quest hanya untuk raja: dibagikan saat raja online (yang tertunda disimpan), tim diberi tahu. */
+    private void deliverRewards(Team t, Player k) {
+        if (t.rewardPending.isEmpty()) return;
+        for (String quest : new ArrayList<>(t.rewardPending)) {
+            t.rewardPending.remove(quest);
+            for (ItemStack it : rewardItems(quest)) {
+                Map<Integer, ItemStack> left = k.getInventory().addItem(it);
+                for (ItemStack rest : left.values()) k.getWorld().dropItem(k.getLocation(), rest);
+            }
+            toTeam(t, "Hadiah quest " + quest + " untuk Raja " + k.getName() + ": " + rewardText(quest),
+                    NamedTextColor.GOLD);
+            plugin.getDebug().log("QUEST", t.name + ": raja " + k.getName() + " dapat hadiah " + quest);
+        }
+        state.save();
+    }
+
+    private static List<ItemStack> rewardItems(String quest) {
+        List<ItemStack> r = new ArrayList<>();
+        switch (quest) {
+            case "Besi" -> {
+                r.add(new ItemStack(Material.GOLDEN_CARROT, 16));
+                r.add(new ItemStack(Material.SHIELD));
+                r.add(new ItemStack(Material.IRON_SWORD));
+                r.add(new ItemStack(Material.IRON_PICKAXE));
+            }
+            case "Diamond" -> {
+                r.add(new ItemStack(Material.GOLDEN_APPLE, 12));
+                r.add(new ItemStack(Material.ENDER_PEARL, 4));
+            }
+            case "Mob" -> {
+                r.add(new ItemStack(Material.DIAMOND_SWORD));
+                r.add(new ItemStack(Material.DIAMOND_CHESTPLATE));
+            }
+            case "Enchant" -> {
+                r.add(book(Enchantment.PROTECTION));
+                r.add(book(Enchantment.SHARPNESS));
+            }
+            default -> { }
+        }
+        return r;
+    }
+
+    private static ItemStack book(Enchantment e) {
+        ItemStack it = new ItemStack(Material.ENCHANTED_BOOK);
+        EnchantmentStorageMeta meta = (EnchantmentStorageMeta) it.getItemMeta();
+        meta.addStoredEnchant(e, 3, true);
+        it.setItemMeta(meta);
+        return it;
+    }
+
+    private static String rewardText(String quest) {
+        return switch (quest) {
+            case "Besi" -> "16 golden carrot, 1 shield, 1 iron sword, 1 iron pickaxe";
+            case "Diamond" -> "12 golden apple, 4 ender pearl";
+            case "Mob" -> "1 diamond sword, 1 diamond chestplate";
+            case "Enchant" -> "1 book Protection III, 1 book Sharpness III";
+            default -> "-";
+        };
     }
 
     private void applyGlow(Player k) {
@@ -173,17 +236,33 @@ public class QuestManager implements Listener, CommandExecutor {
     }
 
     private void complete(Team t, String quest) {
+        if (!"Raja".equals(quest)) t.rewardPending.add(quest);
         state.save();
         plugin.getDebug().log("QUEST", t.name + " selesai: " + quest + " (" + t.doneCount() + "/" + TeamQuest.TOTAL + ")");
         toTeam(t, "Quest selesai: " + quest + " (" + t.doneCount() + "/" + TeamQuest.TOTAL + ")", NamedTextColor.GREEN);
-        Bukkit.broadcast(Component.text(t.name + " menyelesaikan quest " + quest + " ("
-                + t.doneCount() + "/" + TeamQuest.TOTAL + ")", NamedTextColor.GOLD));
+        // Info quest PRIVAT: tim lain tidak diberi tahu apa pun. Admin (bukan anggota tim itu) tetap dapat info.
+        toAdmins(t, "[ADMIN] " + t.name + " menyelesaikan quest " + quest + " ("
+                + t.doneCount() + "/" + TeamQuest.TOTAL + ")", NamedTextColor.GOLD);
         if (t.allDone()) {
-            Bukkit.broadcast(Component.text(t.name + " menyelesaikan SEMUA quest!", NamedTextColor.GREEN));
+            toTeam(t, "Timmu menyelesaikan SEMUA quest!", NamedTextColor.GREEN);
+            toAdmins(t, "[ADMIN] " + t.name + " menyelesaikan SEMUA quest!", NamedTextColor.GREEN);
             if (teamsDone() == state.teams.size()) {
-                Bukkit.broadcast(Component.text("Semua tim selesai quest. Admin sekarang bisa memulai FASE 1.",
-                        NamedTextColor.GREEN));
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    if (p.hasPermission("civilization.admin")) {
+                        p.sendMessage(Component.text("[ADMIN] Semua tim selesai quest. FASE 1 bisa dimulai.",
+                                NamedTextColor.GREEN));
+                    }
+                }
             }
+        }
+    }
+
+    /** Kirim ke admin online yang bukan anggota tim t (anggota tim sudah dapat lewat toTeam). */
+    private void toAdmins(Team t, String text, NamedTextColor color) {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!p.hasPermission("civilization.admin")) continue;
+            if (t.members.contains(p.getUniqueId())) continue;
+            p.sendMessage(Component.text(text, color));
         }
     }
 

@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -50,7 +51,7 @@ public class WorldAndBorderManager implements Listener {
     /** Sisi persegi border titik kumpul di tengah world (hanya aktif di FASE 0). */
     public static final double CENTER_SIZE = 50.0;
     private static final String TERRAFORM_GENERATOR = "TerraformGenerator";
-    private static final int MAX_ATTEMPTS = 12;
+    private static final int MAX_ATTEMPTS = 4;
     private static final int SPAWN_SEARCH_RADIUS = 20;
     private static final Set<Material> UNSAFE_GROUND = Set.of(Material.MAGMA_BLOCK, Material.CACTUS);
 
@@ -72,12 +73,25 @@ public class WorldAndBorderManager implements Listener {
     private static final Region CENTER = new Region(-HALF, HALF, -HALF, HALF);
 
     private static final int BOX_SPAWN_SEARCH = 40;
+    /** Penilaian terrain box: sampel tiap 4 blok dalam radius ini dari pusat box. */
+    private static final int EVAL_RADIUS = 24;
+    private static final double MAX_WATER_RATIO = 0.20;
+    private static final int MAX_HEIGHT_DIFF = 24;
+    private static final int MIN_TREE_COLUMNS = 6;
+    /** Saat generate seed, berapa slot pertama (diagonal) yang dinilai dan minimal berapa yang harus bagus. */
+    private static final int SEED_CHECK_SLOTS = 4;
+    private static final int SEED_MIN_GOOD = 3;
+    private static final long LOAD_TIMEOUT_SECONDS = 30L;
+    /** Radius pencarian kedua kalau radius normal laut semua (masih di dalam box, radius 75). */
+    private static final int BOX_SPAWN_SEARCH_WIDE = 70;
     private static final long NOTICE_INTERVAL_MS = 2000L;
 
     private final CivilizationV2 plugin;
     private final GameStateManager state;
     private final Map<UUID, Long> lastNotice = new HashMap<>();
     private boolean generating;
+    /** Hasil penilaian terrain per slot dari seed yang dipakai (slot 0-3); dipakai ulang supaya /create tidak menilai lagi. */
+    private final Map<Integer, Boolean> slotQuality = new HashMap<>();
     private int genToken;
 
     public WorldAndBorderManager(CivilizationV2 plugin, GameStateManager state) {
@@ -135,10 +149,27 @@ public class WorldAndBorderManager implements Listener {
             return;
         }
         long seed = ThreadLocalRandom.current().nextLong();
-        boolean ok = false;
+        World w;
         try {
-            World w = createWorld(WORLD_NAME, World.Environment.NORMAL, seed);
-            if (w != null && safeCenter() != null) {
+            w = createWorld(WORLD_NAME, World.Environment.NORMAL, seed);
+            if (w == null || safeCenter() == null) {
+                rejectSeed(seed, n, token, done);
+                return;
+            }
+        } catch (RuntimeException ex) {
+            plugin.getDebug().error("Error saat generate seed " + seed, ex);
+            rejectSeed(seed, n, token, done);
+            return;
+        }
+        slotQuality.clear();
+        // Penilaian box memuat chunk ASYNC (main thread tidak diblok, jadi tidak time out).
+        checkSlots(w, 0, 0, 0, ok -> {
+            if (token != genToken) return;
+            if (!ok) {
+                rejectSeed(seed, n, token, done);
+                return;
+            }
+            try {
                 state.seed = seed;
                 state.save();
                 applyNetherBorder(createWorld(NETHER_NAME, World.Environment.NETHER, seed));
@@ -149,21 +180,24 @@ public class WorldAndBorderManager implements Listener {
                     plugin.getDebug().error("Gagal membuat chest loot", ex);
                 }
                 plugin.getDebug().log("WORLD", "World siap. seed=" + seed + " percobaan=" + n);
-                ok = true;
-            } else {
-                plugin.getDebug().log("WORLD", "Seed ditolak: " + seed);
-                removeWorld(WORLD_NAME);
+                generating = false;
+                done.accept(true);
+                prefetchSlots(w, SEED_CHECK_SLOTS);
+            } catch (RuntimeException ex) {
+                plugin.getDebug().error("Error saat menyiapkan world seed " + seed, ex);
+                rejectSeed(seed, n, token, done);
             }
-        } catch (RuntimeException ex) {
-            plugin.getDebug().error("Error saat generate seed " + seed, ex);
+        });
+    }
+
+    private void rejectSeed(long seed, int n, int token, Consumer<Boolean> done) {
+        plugin.getDebug().log("WORLD", "Seed ditolak: " + seed);
+        try {
             removeWorld(WORLD_NAME);
+        } catch (RuntimeException ex) {
+            plugin.getDebug().error("Gagal hapus world seed " + seed, ex);
         }
-        if (ok) {
-            generating = false;
-            done.accept(true);
-            return;
-        }
-        if (n % 5 == 0) {
+        if (n == 2) {
             Bukkit.broadcast(net.kyori.adventure.text.Component.text(
                     "Masih mencari world yang bagus (percobaan " + n + "/" + MAX_ATTEMPTS + ")...",
                     net.kyori.adventure.text.format.NamedTextColor.YELLOW));
@@ -171,10 +205,63 @@ public class WorldAndBorderManager implements Listener {
         Bukkit.getScheduler().runTask(plugin, () -> attempt(n + 1, token, done));
     }
 
+    /**
+     * Nilai sisa slot box di background (satu slot per ~1 detik, chunk async) dan simpan di slotQuality,
+     * supaya tim ke-5 dst langsung dapat slot bagus tanpa menunggu penilaian saat /create.
+     */
+    private void prefetchSlots(World w, int slot) {
+        if (slot >= BoxLayout.capacity() || world() != w) return;
+        if (slotQuality.containsKey(slot)) {
+            prefetchSlots(w, slot + 1);
+            return;
+        }
+        int[] c = BoxLayout.center(slot);
+        loadArea(w, c, EVAL_RADIUS).whenComplete((v, ex) -> Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (world() != w) return;
+            if (ex == null) {
+                Terrain tr = evaluate(w, c);
+                slotQuality.putIfAbsent(slot, tr.good());
+                plugin.getDebug().log("WORLD", "Prefetch slot " + slot + ": " + tr);
+            }
+            prefetchSlots(w, slot + 1);
+        }, 20L));
+    }
+
+    /**
+     * Nilai slot box pertama (diagonal) satu per satu, chunk dimuat async. Seed layak kalau minimal
+     * SEED_MIN_GOOD bagus; berhenti dini kalau sudah mustahil. Hasil disimpan di slotQuality.
+     */
+    private void checkSlots(World w, int slot, int bad, int good, Consumer<Boolean> result) {
+        if (slot >= SEED_CHECK_SLOTS) {
+            result.accept(good >= SEED_MIN_GOOD);
+            return;
+        }
+        int[] c = BoxLayout.center(slot);
+        loadArea(w, c, EVAL_RADIUS).whenComplete((v, ex) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            if (ex != null || world() != w) {
+                result.accept(false);
+                return;
+            }
+            Terrain tr = evaluate(w, c);
+            plugin.getDebug().log("WORLD", "Seed slot " + slot + ": " + tr);
+            slotQuality.put(slot, tr.good());
+            int g = good + (tr.good() ? 1 : 0);
+            int b = bad + (tr.good() ? 0 : 1);
+            if (b > SEED_CHECK_SLOTS - SEED_MIN_GOOD) {
+                result.accept(false);
+                return;
+            }
+            checkSlots(w, slot + 1, b, g, result);
+        }));
+    }
+
     public void loadWorlds() {
         World w = createWorld(WORLD_NAME, World.Environment.NORMAL, state.seed);
         applyNetherBorder(createWorld(NETHER_NAME, World.Environment.NETHER, state.seed));
-        if (w != null) applyGlobalBorder(w);
+        if (w != null) {
+            applyGlobalBorder(w);
+            prefetchSlots(w, 0);
+        }
     }
 
     public void destroyWorlds() {
@@ -346,38 +433,165 @@ public class WorldAndBorderManager implements Listener {
             done.accept(false);
             return;
         }
-        int[] c = BoxLayout.center(t.slot);
-        List<CompletableFuture<?>> loads = new ArrayList<>();
-        for (int cx = (c[0] - BOX_SPAWN_SEARCH) >> 4; cx <= (c[0] + BOX_SPAWN_SEARCH) >> 4; cx++) {
-            for (int cz = (c[1] - BOX_SPAWN_SEARCH) >> 4; cz <= (c[1] + BOX_SPAWN_SEARCH) >> 4; cz++) {
-                loads.add(w.getChunkAtAsync(cx, cz));
+        // Kandidat: slot tim sekarang dulu, lalu slot lain yang masih kosong. Pilih yang terrain-nya bagus.
+        Set<Integer> used = new HashSet<>();
+        for (Team x : state.teams.values()) {
+            if (x != t && x.slot >= 0) used.add(x.slot);
+        }
+        List<Integer> cands = new ArrayList<>();
+        cands.add(t.slot);
+        for (int i = 0; i < BoxLayout.capacity(); i++) {
+            if (i != t.slot && !used.contains(i)) cands.add(i);
+        }
+        pickSlot(w, t, cands, 0, done);
+    }
+
+    private void pickSlot(World w, Team t, List<Integer> cands, int i, Consumer<Boolean> done) {
+        if (i >= cands.size()) {
+            plugin.getDebug().log("WORLD", "Box " + t.name + ": tidak ada slot dengan terrain bagus, pakai slot "
+                    + cands.get(0) + " dengan fallback");
+            t.slot = cands.get(0);
+            prepareBoxAt(t, w, done);
+            return;
+        }
+        int slot = cands.get(i);
+        Boolean known = slotQuality.get(slot);
+        if (known != null) {
+            // Sudah dinilai saat START: tidak perlu muat chunk lagi.
+            if (known) {
+                t.slot = slot;
+                prepareBoxAt(t, w, done);
+            } else {
+                pickSlot(w, t, cands, i + 1, done);
+            }
+            return;
+        }
+        int[] c = BoxLayout.center(slot);
+        loadArea(w, c, EVAL_RADIUS).whenComplete((v, ex) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            if (ex != null || world() != w) {
+                plugin.getDebug().log("WORLD", "Box " + t.name + " gagal memuat chunk: " + ex);
+                done.accept(false);
+                return;
+            }
+            Terrain tr = evaluate(w, c);
+            plugin.getDebug().log("WORLD", "Nilai slot " + slot + " untuk " + t.name + ": " + tr);
+            slotQuality.put(slot, tr.good());
+            if (tr.good()) {
+                t.slot = slot;
+                prepareBoxAt(t, w, done);
+            } else {
+                pickSlot(w, t, cands, i + 1, done);
+            }
+        }));
+    }
+
+    private record Terrain(boolean good, int water, int trees, int diff, int total) { }
+
+    /** Nilai terrain di sekitar pusat box (chunk harus sudah dimuat): air, pohon, dan selisih tinggi. */
+    private Terrain evaluate(World w, int[] c) {
+        int total = 0;
+        int water = 0;
+        int trees = 0;
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (int dx = -EVAL_RADIUS; dx <= EVAL_RADIUS; dx += 4) {
+            for (int dz = -EVAL_RADIUS; dz <= EVAL_RADIUS; dz += 4) {
+                int x = c[0] + dx;
+                int z = c[1] + dz;
+                total++;
+                int y = w.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING);
+                Block top = w.getBlockAt(x, y, z);
+                if (top.isLiquid()) {
+                    water++;
+                    continue;
+                }
+                Material m = top.getType();
+                if (Tag.LEAVES.isTagged(m) || Tag.LOGS.isTagged(m)) {
+                    trees++;
+                    y = w.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES);
+                }
+                min = Math.min(min, y);
+                max = Math.max(max, y);
             }
         }
-        CompletableFuture.allOf(loads.toArray(new CompletableFuture<?>[0])).whenComplete((v, ex) ->
+        int diff = max >= min ? max - min : 0;
+        boolean good = water <= total * MAX_WATER_RATIO && diff <= MAX_HEIGHT_DIFF && trees >= MIN_TREE_COLUMNS;
+        return new Terrain(good, water, trees, diff, total);
+    }
+
+    private void prepareBoxAt(Team t, World w, Consumer<Boolean> done) {
+        int[] c = BoxLayout.center(t.slot);
+        loadArea(w, c, BOX_SPAWN_SEARCH).whenComplete((v, ex) ->
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     if (ex != null || world() != w) {
                         plugin.getDebug().log("WORLD", "Box " + t.name + " gagal memuat chunk: " + ex);
                         done.accept(false);
                         return;
                     }
-                    finishBox(t, w, c, done);
+                    Location spot = findSpot(w, c, BOX_SPAWN_SEARCH);
+                    if (spot != null) {
+                        finishBox(t, spot, c, done);
+                        return;
+                    }
+                    // Sekitar pusat box laut/tidak layak: cari lebih jauh di dalam box, baru buat platform.
+                    plugin.getDebug().log("WORLD", "Box " + t.name + ": tidak ada tempat aman radius "
+                            + BOX_SPAWN_SEARCH + ", cari sampai " + BOX_SPAWN_SEARCH_WIDE);
+                    loadArea(w, c, BOX_SPAWN_SEARCH_WIDE).whenComplete((v2, ex2) ->
+                            Bukkit.getScheduler().runTask(plugin, () -> {
+                                if (ex2 != null || world() != w) {
+                                    done.accept(false);
+                                    return;
+                                }
+                                Location wide = findSpot(w, c, BOX_SPAWN_SEARCH_WIDE);
+                                if (wide == null) {
+                                    wide = buildPlatform(w, c[0], c[1]);
+                                    plugin.getDebug().log("WORLD", "Box " + t.name
+                                            + ": tetap tidak ada daratan, dibuat platform di pusat");
+                                }
+                                finishBox(t, wide, c, done);
+                            }));
                 }));
     }
 
-    private void finishBox(Team t, World w, int[] c, Consumer<Boolean> done) {
-        Location spot = null;
-        for (int r = 0; r <= BOX_SPAWN_SEARCH && spot == null; r += 4) {
-            for (int dx = -r; dx <= r && spot == null; dx += 4) {
-                for (int dz = -r; dz <= r && spot == null; dz += 4) {
+    private CompletableFuture<Void> loadArea(World w, int[] c, int radius) {
+        List<CompletableFuture<?>> loads = new ArrayList<>();
+        for (int cx = (c[0] - radius) >> 4; cx <= (c[0] + radius) >> 4; cx++) {
+            for (int cz = (c[1] - radius) >> 4; cz <= (c[1] + radius) >> 4; cz++) {
+                loads.add(w.getChunkAtAsync(cx, cz));
+            }
+        }
+        // Batas waktu: kalau generate chunk macet, gagal dengan rapi (dicoba ulang) bukan menggantung selamanya.
+        return CompletableFuture.allOf(loads.toArray(new CompletableFuture<?>[0]))
+                .orTimeout(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** Titik berdiri aman terdekat dari pusat box dalam radius (spiral persegi, langkah 4). Null kalau tidak ada. */
+    private Location findSpot(World w, int[] c, int radius) {
+        for (int r = 0; r <= radius; r += 4) {
+            for (int dx = -r; dx <= r; dx += 4) {
+                for (int dz = -r; dz <= r; dz += 4) {
                     if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
-                    spot = standAt(w, c[0] + dx, c[1] + dz);
+                    Location l = standAt(w, c[0] + dx, c[1] + dz);
+                    if (l != null) return l;
                 }
             }
         }
-        if (spot == null) {
-            spot = new Location(w, c[0] + 0.5, w.getHighestBlockYAt(c[0], c[1]) + 1, c[1] + 0.5);
-            plugin.getDebug().log("WORLD", "Box " + t.name + ": tidak ada tempat aman, pakai fallback di pusat");
+        return null;
+    }
+
+    /** Platform 7x7 di permukaan (menimpa air) sebagai tempat berdiri terakhir kalau box 100% laut. */
+    private Location buildPlatform(World w, int x, int z) {
+        int y = Math.max(w.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES), w.getSeaLevel());
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                w.getBlockAt(x + dx, y, z + dz).setType(Material.GRASS_BLOCK, false);
+                for (int dy = 1; dy <= 3; dy++) w.getBlockAt(x + dx, y + dy, z + dz).setType(Material.AIR, false);
+            }
         }
+        return new Location(w, x + 0.5, y + 1, z + 0.5);
+    }
+
+    private void finishBox(Team t, Location spot, int[] c, Consumer<Boolean> done) {
         t.spawnX = spot.getX();
         t.spawnY = spot.getY();
         t.spawnZ = spot.getZ();

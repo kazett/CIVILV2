@@ -2,7 +2,7 @@ name: CivilizationV2
 version: ${project.version}
 main: com.kazet.civilization.CivilizationV2
 api-version: '1.21'
-softdepend: [TerraformGenerator]
+softdepend: [TerraformGenerator, AuthMe]
 author: kazet
 description: CIVILIZATIONV2 by kazet - event Civilization, tim bebas dibuat pemain, 3 fase
 commands:

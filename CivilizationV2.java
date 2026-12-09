@@ -32,6 +32,7 @@ public class CivilizationV2 extends JavaPlugin {
 
         phases = new PhaseListener(this, state, teams, worlds);
         getServer().getPluginManager().registerEvents(phases, this);
+        phases.hookAuthMe();
 
         quests = new QuestManager(this, state, worlds);
         getServer().getPluginManager().registerEvents(quests, this);
@@ -49,6 +50,9 @@ public class CivilizationV2 extends JavaPlugin {
         }
         getServer().getPluginManager().registerEvents(teamCommand.gui(), this);
         getServer().getPluginManager().registerEvents(new LocalChat(state, worlds), this);
+        TeamPrefix prefix = new TeamPrefix(this, state);
+        getServer().getPluginManager().registerEvents(prefix, this);
+        prefix.start();
         getServer().getPluginManager().registerEvents(new AdvancementLog(this, state), this);
 
         gui = new CivilGuiManager(this, state, worlds, phases, quests);

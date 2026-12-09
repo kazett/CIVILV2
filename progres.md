@@ -87,6 +87,28 @@
 - Batas anggota: normal (invite/accept) maks 4 (`MAX_MEMBERS`); admin lewat `/listteam` -> TAMBAH MEMBER boleh memaksa sampai 6 (`MAX_MEMBERS_ADMIN`). Tampilan jumlah memakai `TeamCommand.count()`, mis. "5/4 (+admin)". Raja tetap tidak bisa invite kalau anggota sudah >= 4.
 - Verifikasi: javac JDK 21 (modul jdk.compiler) tanpa Paper API: tidak ada syntax error; diff error vs versi 2.0.6 hanya berkurang (kode yang dihapus), tidak ada simbol project baru yang hilang. Keseimbangan kurung/kurawal semua file 0, tidak ada import tak terpakai. Belum dites di server.
 
+## Tahap 5.4 (2.0.8) - bugfix dari tes server (login, box laut, timeout)
+- **/login memindahkan pemain balik ke world awal**: plugin login (AuthMe) memindahkan pemain ke lokasi simpanan/spawn SETELAH `/login`, menimpa tp `restoreOnJoin` yang jalan 1 tick setelah join (saat pemain belum login). `PhaseListener#hookAuthMe` mendengar `fr.xephi.authme.events.LoginEvent` lewat reflection (tanpa dependency compile, `registerEvent` MONITOR), lalu 3 tick kemudian memanggil `restoreOnJoin` lagi. `plugin.yml` softdepend + `AuthMe`; dipanggil dari `CivilizationV2#onEnable`. Log `[AUTH]` di `debug.yml`.
+- **Box tim jatuh di laut**: sebelumnya hanya titik tengah (0,0) yang divalidasi saat generate seed, box (+-250 dst) tidak pernah dicek; kalau `standAt` tidak ketemu daratan dipakai fallback di atas air. Sekarang:
+  - `evaluate(world, pusat)` menilai terrain (sampel tiap 4 blok, radius `EVAL_RADIUS` 24): air <= 20%, selisih tinggi <= 24, pohon >= 6 kolom.
+  - START: 4 slot diagonal pertama dinilai, seed ditolak kalau < 3 yang bagus (berhenti dini kalau mustahil). `MAX_ATTEMPTS` 12 -> 4; kalau 4x gagal, START dibatalkan ("Gagal membuat world yang layak. Coba START lagi.") bukan menerima seed jelek.
+  - `/create team` -> `prepareBox` -> `pickSlot`: slot tim dicek, kalau jelek pindah ke slot kosong lain yang bagus (semua slot kosong jadi kandidat). Hasil penilaian slot 0-3 disimpan di `slotQuality` saat START supaya `/create` tidak memuat chunk lagi.
+  - Slot 4-15 dinilai di background (`prefetchSlots`, satu slot per ~1 detik, async) begitu world siap (juga saat resume), hasil masuk `slotQuality`. Batas tim = 16 (kapasitas slot `BoxLayout`), bukan 4; angka 4 hanya jumlah slot yang jadi syarat seed.
+  - Setelah slot dipilih: cari tempat berdiri radius 40, lalu radius 70, terakhir platform grass 7x7 di pusat box (`buildPlatform`) sebagai pilihan terakhir.
+- **Anti timeout**: penilaian seed memuat chunk ASYNC (`loadArea` + `getChunkAtAsync`, satu slot per tick), bukan `getChunkAt` sinkron. Tiap load punya batas waktu 30 detik (`orTimeout`), kalau macet gagal rapi lalu dicoba ulang (box maks 3x, seed lanjut ke percobaan berikut). Konsep tidak berubah: box disiapkan saat `/create team`, `/team ready` hanya retry.
+- Verifikasi: hanya cek keseimbangan kurung/kurawal. Belum dikompilasi dengan paper-api asli dan belum dites di server.
+
+## Tahap 5.5 (2.0.9) - hadiah quest untuk raja + prefix tim
+- **Hadiah quest (hanya RAJA yang menerima)**, dibagikan saat quest selesai (quest Raja tidak ada hadiah):
+  - Besi: 16 golden carrot, 1 shield, 1 iron sword, 1 iron pickaxe. (Asumsi: "1 sword" = iron sword.)
+  - Diamond: 12 golden apple, 4 ender pearl.
+  - Mob: 1 diamond sword, 1 diamond chestplate. (Asumsi: chestplate = diamond.)
+  - Enchant: 2 enchanted book, Protection III dan Sharpness III.
+  - Notif hanya ke anggota tim itu: "Hadiah quest <quest> untuk Raja <nama>: <isi>". Info quest PRIVAT: tidak ada lagi broadcast "Tim X menyelesaikan quest Y (n/5)" ke semua orang; progres dan penyelesaian hanya ke anggota tim itu, ditambah pesan `[ADMIN]` ke admin online yang bukan anggota tim tersebut (termasuk "semua tim selesai").
+  - Raja offline: hadiah ditunda (`Team.rewardPending`, tersimpan di `data.yml` `teams.<id>.rewardPending`) dan diberikan saat raja online (dicek tiap 2 detik di `kingUpkeep`). Inventory penuh -> sisa dijatuhkan di kaki raja. Nether star + Glowing raja tidak diubah.
+- **Prefix tim** (`TeamPrefix.java`): `[NAMATIM] namapemain` (nama tim huruf besar, warna per tim dari palet berdasar id) di chat (`AsyncChatEvent` renderer) dan tab list (`playerListName`, disegarkan tiap 2 detik + saat join, jadi ikut berubah saat pindah tim/reset). Pemain tanpa tim tampil normal. Chat lokal 30 blok tidak berubah.
+- Verifikasi: hanya cek keseimbangan kurung/kurawal. Belum dikompilasi dengan paper-api asli dan belum dites di server.
+
 ---
 # ARSIP V1 (Civilization 1.0.x, hanya referensi)
 

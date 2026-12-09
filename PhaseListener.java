@@ -9,6 +9,7 @@ import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -19,6 +20,7 @@ import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -175,6 +177,36 @@ public class PhaseListener implements Listener {
             if (state.getTeamOf(id) == null) return true;
         }
         return state.phase == Phase.FASE_2 && state.isEliminated(id);
+    }
+
+    /**
+     * Plugin login (AuthMe) memindahkan pemain ke lokasi simpanan/spawn-nya SETELAH /login, menimpa tp kita saat join.
+     * Dengar LoginEvent AuthMe lewat reflection (tanpa dependency compile), lalu pulihkan posisi game lagi.
+     */
+    @SuppressWarnings("unchecked")
+    public void hookAuthMe() {
+        Plugin authMe = Bukkit.getPluginManager().getPlugin("AuthMe");
+        if (authMe == null) return;
+        try {
+            Class<? extends Event> cls = (Class<? extends Event>) Class.forName(
+                    "fr.xephi.authme.events.LoginEvent", true, authMe.getClass().getClassLoader());
+            Bukkit.getPluginManager().registerEvent(cls, this, EventPriority.MONITOR, (listener, event) -> {
+                if (!cls.isInstance(event)) return;
+                try {
+                    Object o = event.getClass().getMethod("getPlayer").invoke(event);
+                    if (!(o instanceof Player p)) return;
+                    // Tunda beberapa tick supaya jalan setelah AuthMe selesai memindahkan pemain.
+                    Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                        if (p.isOnline()) restoreOnJoin(p);
+                    }, 3L);
+                } catch (ReflectiveOperationException ex) {
+                    plugin.getDebug().log("AUTH", "Gagal baca LoginEvent AuthMe: " + ex);
+                }
+            }, plugin);
+            plugin.getDebug().log("AUTH", "Hook AuthMe LoginEvent aktif");
+        } catch (ClassNotFoundException | ClassCastException ex) {
+            plugin.getDebug().log("AUTH", "Hook AuthMe gagal: " + ex);
+        }
     }
 
     @EventHandler
