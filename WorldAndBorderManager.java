@@ -54,6 +54,12 @@ public class WorldAndBorderManager implements Listener {
     private static final int MAX_ATTEMPTS = 4;
     private static final int SPAWN_SEARCH_RADIUS = 20;
     private static final Set<Material> UNSAFE_GROUND = Set.of(Material.MAGMA_BLOCK, Material.CACTUS);
+    /** Blok non-tanah yang membentuk pohon/jamur raksasa selain log dan daun. */
+    private static final Set<Material> TREE_EXTRA = Set.of(Material.BROWN_MUSHROOM_BLOCK, Material.RED_MUSHROOM_BLOCK,
+            Material.MUSHROOM_STEM, Material.NETHER_WART_BLOCK, Material.WARPED_WART_BLOCK, Material.SHROOMLIGHT,
+            Material.BEE_NEST, Material.MANGROVE_ROOTS, Material.MUDDY_MANGROVE_ROOTS);
+    /** Berapa blok ke bawah dicek: kalau ada bagian pohon di bawah titik berdiri, berarti itu di atas pohon. */
+    private static final int TREE_SCAN_DEPTH = 12;
 
     /** Area persegi tempat pemain dikurung (sumbu X/Z). */
     private record Region(double minX, double maxX, double minZ, double maxZ) {
@@ -75,9 +81,7 @@ public class WorldAndBorderManager implements Listener {
     private static final int BOX_SPAWN_SEARCH = 40;
     /** Penilaian terrain box: sampel tiap 4 blok dalam radius ini dari pusat box. */
     private static final int EVAL_RADIUS = 24;
-    private static final double MAX_WATER_RATIO = 0.20;
-    private static final int MAX_HEIGHT_DIFF = 24;
-    private static final int MIN_TREE_COLUMNS = 6;
+    private static final double MAX_WATER_RATIO = 0.50;
     /** Saat generate seed, berapa slot pertama (diagonal) yang dinilai dan minimal berapa yang harus bagus. */
     private static final int SEED_CHECK_SLOTS = 4;
     private static final int SEED_MIN_GOOD = 3;
@@ -515,7 +519,7 @@ public class WorldAndBorderManager implements Listener {
             }
         }
         int diff = max >= min ? max - min : 0;
-        boolean good = water <= total * MAX_WATER_RATIO && diff <= MAX_HEIGHT_DIFF && trees >= MIN_TREE_COLUMNS;
+        boolean good = water <= total * MAX_WATER_RATIO;
         return new Terrain(good, water, trees, diff, total);
     }
 
@@ -598,7 +602,8 @@ public class WorldAndBorderManager implements Listener {
         t.boxReady = true;
         state.save();
         plugin.getDebug().log("WORLD", "Box " + t.name + " siap: slot " + t.slot + " pusat " + c[0] + "," + c[1]
-                + " spawn " + (int) t.spawnX + "," + (int) t.spawnY + "," + (int) t.spawnZ);
+                + " spawn " + (int) t.spawnX + "," + (int) t.spawnY + "," + (int) t.spawnZ
+                + " tanah=" + spot.getWorld().getBlockAt(spot.getBlockX(), spot.getBlockY() - 1, spot.getBlockZ()).getType());
         done.accept(true);
     }
 
@@ -749,12 +754,19 @@ public class WorldAndBorderManager implements Listener {
                 + (e.getTo() == null || e.getTo().getWorld() == null ? "null" : e.getTo().getWorld().getName()));
     }
 
+    private static boolean isTreeBlock(Material m) {
+        return Tag.LOGS.isTagged(m) || Tag.LEAVES.isTagged(m) || TREE_EXTRA.contains(m);
+    }
+
     private Location standAt(World w, int x, int z) {
         int y = w.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES);
         Block ground = w.getBlockAt(x, y, z);
         Material type = ground.getType();
-        if (!type.isSolid() || UNSAFE_GROUND.contains(type) || Tag.LOGS.isTagged(type) || Tag.LEAVES.isTagged(type)) {
+        if (!type.isSolid() || UNSAFE_GROUND.contains(type) || isTreeBlock(type)) {
             return null;
+        }
+        for (int d = 1; d <= TREE_SCAN_DEPTH; d++) {
+            if (isTreeBlock(w.getBlockAt(x, y - d, z).getType())) return null;
         }
         Block feet = w.getBlockAt(x, y + 1, z);
         Block head = w.getBlockAt(x, y + 2, z);
