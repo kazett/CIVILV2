@@ -1,0 +1,28 @@
+name: CivilizationV2
+version: ${project.version}
+main: com.kazet.civilization.CivilizationV2
+api-version: '1.21'
+softdepend: [TerraformGenerator]
+author: kazet
+description: CIVILIZATIONV2 by kazet - event Civilization, tim bebas dibuat pemain, 3 fase
+commands:
+  civil:
+    description: Admin CivilizationV2 (start, fase1, fase2, reset)
+    usage: /civil [start|fase1|fase2|reset]
+    permission: civilization.admin
+  quest:
+    description: Lihat progress quest timmu
+    usage: /quest
+  listteam:
+    description: Daftar semua tim dan anggota online/offline (admin: kelola tim)
+    usage: /listteam
+  create:
+    description: Buat tim (pembuat jadi raja), hanya FASE 0
+    usage: /create team <nama>
+  team:
+    description: Menu tim (GUI), raja bisa invite/kick/ready, anggota bisa accept/deny/leave
+    usage: /team [menu|info|invite|accept|deny|kick|leave|ready]
+permissions:
+  civilization.admin:
+    description: Akses admin CivilizationV2
+    default: op
