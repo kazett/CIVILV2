@@ -277,6 +277,31 @@ public class PhaseListener implements Listener {
         }
         if (fromSpec && mine == null) dest = worlds.centerSpawn();
         if (dest != null) p.teleport(dest);
+        // Info cara main hanya untuk yang masih di titik tengah FASE 0 (tanpa tim / box timnya belum siap).
+        if (state.phase == Phase.FASE_0 && (mine == null || !mine.boxReady)) sendIntro(p);
+    }
+
+    /** Panduan singkat cara main. Tanpa klik teks, aman untuk Bedrock/HP. Dikirim 10 detik setelah join supaya tidak tertimbun chat lain. */
+    private void sendIntro(Player p) {
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (!p.isOnline() || state.phase != Phase.FASE_0) return;
+            Team t = state.getTeamOf(p.getUniqueId());
+            if (t != null && t.boxReady) return;
+            p.sendMessage(Component.text("=== CIVILIZATION: CARA MAIN ===", NamedTextColor.GOLD));
+            p.sendMessage(Component.text("Kamu di titik kumpul (FASE 0). Di sini kamu mode Adventure, "
+                    + "belum bisa ngapa-ngapain sampai punya tim.", NamedTextColor.YELLOW));
+            p.sendMessage(Component.text("1. Bikin tim: /create team <nama> (kamu jadi Raja), atau minta Raja "
+                    + "invite kamu lewat /team. Maks 4 orang. Solo juga boleh.", NamedTextColor.WHITE));
+            p.sendMessage(Component.text("2. Begitu tim jadi, box tim disiapkan otomatis dan kamu dipindah ke sana "
+                    + "(mode Survival). Tidak perlu tekan apa-apa.", NamedTextColor.WHITE));
+            p.sendMessage(Component.text("3. Selesaikan 5 quest tim: Raja, Besi, Diamond, Mob, Enchant. "
+                    + "Cek progress di /quest.", NamedTextColor.WHITE));
+            p.sendMessage(Component.text("4. FASE 1: border dibuka dan Nether terbuka untuk cari Netherite. "
+                    + "PvP masih mati. Yang belum punya tim di FASE 1 jadi spectator.", NamedTextColor.WHITE));
+            p.sendMessage(Component.text("5. FASE 2: PvP nyala, mati sekali langsung tereliminasi. "
+                    + "Tim terakhir yang hidup menang.", NamedTextColor.WHITE));
+            p.sendMessage(Component.text("Info lain: chat hanya terbaca radius 30 blok.", NamedTextColor.GRAY));
+        }, 200L);
     }
 
     @EventHandler

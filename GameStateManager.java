@@ -42,7 +42,7 @@ public class GameStateManager {
         public UUID king;
         /** Hadiah raja (nether star) sudah diberikan. */
         public boolean kingRewarded;
-        /** Raja sudah menekan ready: anggota dikunci dan slot box dipesan. */
+        /** Slot box sudah dipesan dan box sedang/sudah disiapkan (otomatis saat tim dibuat). Anggota TIDAK dikunci. */
         public boolean ready;
         /** Slot box di BoxLayout (-1 = belum dapat). */
         public int slot = -1;

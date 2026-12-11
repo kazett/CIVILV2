@@ -301,8 +301,16 @@ public class WorldAndBorderManager implements Listener {
         return p.hasPermission(ADMIN_PERMISSION);
     }
 
+    /**
+     * Admin yang cuma mantau (belum/tidak punya tim): bebas border dan gamemode tidak disentuh.
+     * Admin yang punya tim dianggap main, jadi diperlakukan sama seperti pemain biasa.
+     */
+    private boolean isWatcher(Player p) {
+        return isAdmin(p) && state.getTeamOf(p.getUniqueId()) == null;
+    }
+
     private void applyBorder(Player p) {
-        if (isAdmin(p)) {
+        if (isWatcher(p)) {
             p.setWorldBorder(null);
             return;
         }
@@ -403,7 +411,7 @@ public class WorldAndBorderManager implements Listener {
     private Region regionFor(Player p, Location l) {
         if (state.phase != Phase.FASE_0) return null;
         if (l == null || l.getWorld() == null || !WORLD_NAME.equals(l.getWorld().getName())) return null;
-        if (isAdmin(p)) return null;
+        if (isWatcher(p)) return null;
         return regionOf(p);
     }
 
@@ -676,10 +684,10 @@ public class WorldAndBorderManager implements Listener {
 
     /**
      * Gamemode pemain biasa: FASE 0 di titik tengah (tanpa tim / box belum jadi) = ADVENTURE,
-     * sudah di box atau fase lain = SURVIVAL. Admin dan spectator tidak disentuh.
+     * sudah di box atau fase lain = SURVIVAL. Admin pemantau (tanpa tim) dan spectator tidak disentuh.
      */
     public void syncMode(Player p) {
-        if (!state.isActive() || isAdmin(p)) return;
+        if (!state.isActive() || isWatcher(p)) return;
         UUID id = p.getUniqueId();
         if (state.spectators.contains(id)) return;
         Team t = state.getTeamOf(id);

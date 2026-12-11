@@ -113,6 +113,8 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
         }
         Team t = state.addTeam(name, p.getUniqueId());
         invites.remove(p.getUniqueId());
+        worlds.refreshBorder(p);
+        worlds.syncMode(p);
         plugin.getDebug().log("TEAM", "Tim dibuat: " + t.name + " (id " + t.id + ") raja " + p.getName());
         Bukkit.broadcast(Component.text(p.getName() + " membuat tim " + t.name + " dan jadi raja.",
                 NamedTextColor.GOLD));
@@ -217,7 +219,12 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
         plugin.getDebug().log("TEAM", p.getName() + " masuk " + t.name);
         toTeam(t, p.getName() + " bergabung ke tim (" + count(t.members.size()) + ").",
                 NamedTextColor.GREEN);
-        if (t.boxReady) worlds.sendToBox(p, t);
+        if (t.boxReady) {
+            worlds.sendToBox(p, t);
+        } else {
+            worlds.refreshBorder(p);
+            worlds.syncMode(p);
+        }
     }
 
     private void deny(Player p, String teamName) {

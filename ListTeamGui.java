@@ -70,12 +70,16 @@ public class ListTeamGui implements Listener, CommandExecutor {
             sender.sendMessage(Component.text("Perintah ini hanya untuk pemain.", NamedTextColor.RED));
             return true;
         }
+        if (!p.hasPermission(PERMISSION)) {
+            p.sendMessage(Component.text("Hanya admin yang bisa memakai perintah ini.", NamedTextColor.RED));
+            return true;
+        }
         openList(p);
         return true;
     }
 
     // ------------------------------------------------------------------
-    // Daftar tim (semua pemain)
+    // Daftar tim (admin saja)
     // ------------------------------------------------------------------
 
     private void openList(Player p) {

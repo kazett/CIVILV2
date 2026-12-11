@@ -14,8 +14,9 @@ commands:
     description: Lihat progress quest timmu
     usage: /quest
   listteam:
-    description: Daftar semua tim dan anggota online/offline (admin bisa kelola tim)
+    description: Daftar semua tim dan anggota online/offline, kelola tim (admin saja)
     usage: /listteam
+    permission: civilization.admin
   create:
     description: Buat tim (pembuat jadi raja), hanya FASE 0
     usage: /create team <nama>
